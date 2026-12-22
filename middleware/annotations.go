@@ -26,7 +26,8 @@ type annotations struct {
 // checked against them, so do not reuse a key such as "status" or "path".
 //
 // Annotate does nothing when ctx does not come from a request that passed
-// through [RequestLogger].
+// through [RequestLogger]. A request that passed through two shares one set
+// of annotations between them.
 //
 // The framework never annotates from request input by itself. Only annotate
 // with values the application has verified, or that it would log anyway: a
@@ -41,12 +42,12 @@ func Annotate(ctx context.Context, attrs ...slog.Attr) {
 	defer notes.mu.Unlock()
 
 	for _, attr := range attrs {
-		at := slices.IndexFunc(notes.attrs, func(have slog.Attr) bool { return have.Key == attr.Key })
-		if at < 0 {
+		existing := slices.IndexFunc(notes.attrs, func(added slog.Attr) bool { return added.Key == attr.Key })
+		if existing < 0 {
 			notes.attrs = append(notes.attrs, attr)
 			continue
 		}
-		notes.attrs[at] = attr
+		notes.attrs[existing] = attr
 	}
 }
 

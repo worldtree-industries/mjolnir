@@ -16,6 +16,7 @@ The first application to need this was nidhogg's client, whose middleware verifi
 - **Three lines carry annotations**: the access line, the recoverer's `panic recovered`, and every line `httpx.Handler` writes about a problem. These are the lines that already carry `request_id`.
 - **An attribute replaces an earlier one with the same key**, where the key first appeared, so a line never repeats a key the application set twice.
 - **Annotations follow the line's own fields and are not checked against them.** Reusing a key such as `status` writes that key twice. The framework does not rename, drop or reject it.
+- **Nested loggers share one set of annotations.** `RequestLoggerWith` reuses the holder of a logger further out, so an application that mounts a second logger inside the framework's doesn't hide annotations from the framework's lines.
 - **`Annotate` does nothing without the logger.** Code that annotates also runs in tests and jobs, where there is no access line to add to.
 - **The framework never annotates from request input.** This keeps ADR-0007: nothing a client sends reaches the log because the framework put it there. What an application annotates is its own decision, and the documentation says to annotate only with values it has verified or would log anyway.
 - **No field is named by the framework.** `caller` is a convention of the applications that set it, not a field mjolnir knows.
@@ -31,4 +32,4 @@ The first application to need this was nidhogg's client, whose middleware verifi
 
 - An application can write anything to the access line, including values it should not log. The package does not redact (ADR-0004), and this adds a way to need to.
 - An annotation made after the handler returns, from a goroutine that outlives the request, may miss the access line. It is not an error.
-- Each request allocates one small holder, whether or not anything annotates it.
+- Each request pays for a holder, a context value and a copy of the request to carry it, whether or not anything annotates it.

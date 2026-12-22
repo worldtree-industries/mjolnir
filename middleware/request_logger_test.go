@@ -348,9 +348,9 @@ func BenchmarkRequestLogger(b *testing.B) {
 	}
 }
 
-// annotated serves one request through RequestLoggerWith and returns its
-// access line, as JSON.
-func annotated(t *testing.T, handle http.HandlerFunc) string {
+// accessLineFor serves one request to handle through RequestLoggerWith and
+// returns what was logged: its access line, on both streams.
+func accessLineFor(t *testing.T, handle http.HandlerFunc) string {
 	t.Helper()
 	var buf bytes.Buffer
 
@@ -366,7 +366,7 @@ func annotated(t *testing.T, handle http.HandlerFunc) string {
 func TestAnnotationsReachTheAccessLine(t *testing.T) {
 	t.Parallel()
 
-	line := annotated(t, func(_ http.ResponseWriter, r *http.Request) {
+	line := accessLineFor(t, func(_ http.ResponseWriter, r *http.Request) {
 		middleware.Annotate(r.Context(), slog.String("caller", "shop/checkout"), slog.Int("tenant", 7))
 	})
 
@@ -375,9 +375,32 @@ func TestAnnotationsReachTheAccessLine(t *testing.T) {
 			t.Errorf("access line is missing %s:\n%s", want, line)
 		}
 	}
-	// Annotations follow the line's own fields.
-	if strings.Index(line, `"caller"`) < strings.Index(line, `"remote_addr"`) {
-		t.Errorf("annotations come before the access line's own fields:\n%s", line)
+	// Annotations follow every one of the line's own fields.
+	for _, own := range []string{"method", "path", "status", "bytes", "latency", "remote_addr"} {
+		if strings.Index(line, `"caller"`) < strings.Index(line, `"`+own+`"`) {
+			t.Errorf("the annotations come before the access line's own %s:\n%s", own, line)
+		}
+	}
+}
+
+// TestNestedLoggersShareAnnotations: an app that mounts a second
+// RequestLogger inside the framework's must not hide what is annotated
+// beneath it from the outer line.
+func TestNestedLoggersShareAnnotations(t *testing.T) {
+	t.Parallel()
+	var outer, inner bytes.Buffer
+
+	handler := middleware.RequestLoggerWith(
+		middleware.RequestLoggerWith(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			middleware.Annotate(r.Context(), slog.String("caller", "shop/checkout"))
+		}), log.GetLoggerTo("inner", &inner)),
+		log.GetLoggerTo("outer", &outer))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+
+	for name, line := range map[string]string{"outer": outer.String(), "inner": inner.String()} {
+		if !strings.Contains(line, `"caller":"shop/checkout"`) {
+			t.Errorf("the %s access line is missing the annotation:\n%s", name, line)
+		}
 	}
 }
 
@@ -395,7 +418,7 @@ func TestAnnotateFromMiddlewareBelowTheLogger(t *testing.T) {
 	}
 
 	var seen []slog.Attr
-	line := annotated(t, auth(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+	line := accessLineFor(t, auth(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		seen = middleware.Annotations(r.Context())
 	})).ServeHTTP)
 
@@ -412,7 +435,7 @@ func TestAnnotateFromMiddlewareBelowTheLogger(t *testing.T) {
 func TestAnnotateReplacesAnEarlierValueOfTheSameKey(t *testing.T) {
 	t.Parallel()
 
-	line := annotated(t, func(_ http.ResponseWriter, r *http.Request) {
+	line := accessLineFor(t, func(_ http.ResponseWriter, r *http.Request) {
 		middleware.Annotate(r.Context(), slog.String("caller", "anonymous"), slog.String("plan", "free"))
 		middleware.Annotate(r.Context(), slog.String("caller", "shop/checkout"))
 	})

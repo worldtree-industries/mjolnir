@@ -354,8 +354,8 @@ are the exception: they answer 200/503 with an empty body):
 - **Server errors (5xx)**: the status and code stay as the handler chose them
   (a 503 is sent as 503), but the detail is replaced by the fixed
   `"The server could not complete the request."`. The handler's detail and the
-  cause are logged at Error with the method, path, request id, status, and
-  code.
+  cause are logged at Error with the method, path, request id, status, code,
+  and the request's annotations.
 - **A response that already started**: if the handler wrote a status or any
   body before returning a problem, nothing more is written, so bodies are
   never concatenated. The problem is logged at Warn instead.

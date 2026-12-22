@@ -28,7 +28,8 @@ func RequestLogger(next http.Handler) http.Handler {
 // panic (0 if nothing was sent).
 //
 // The line ends with whatever next, or anything it calls, added to the
-// request with [Annotate].
+// request with [Annotate]. When the request already passed through a
+// RequestLogger further out, both loggers' lines carry the same annotations.
 func RequestLoggerWith(next http.Handler, lg *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -37,8 +38,11 @@ func RequestLoggerWith(next http.Handler, lg *slog.Logger) http.Handler {
 
 		// What is learned inside next has to reach the line written out
 		// here, and a context only carries values inwards: so the request
-		// is given somewhere to put them.
-		r = r.WithContext(context.WithValue(r.Context(), annotationsKey, &annotations{}))
+		// is given somewhere to put them. A logger nested inside another
+		// shares the outer one's, so both lines carry the same annotations.
+		if _, ok := r.Context().Value(annotationsKey).(*annotations); !ok {
+			r = r.WithContext(context.WithValue(r.Context(), annotationsKey, &annotations{}))
+		}
 
 		defer func() {
 			status := ww.Status()

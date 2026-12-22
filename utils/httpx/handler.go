@@ -69,17 +69,23 @@ func HandlerWithLogger(fn func(http.ResponseWriter, *http.Request) error, lg *sl
 			p = Internal(err)
 		}
 		reqLog := requestLogger(lg, r, p)
+		// Each line ends with the request's annotations, after its own
+		// fields.
+		logLine := func(level slog.Level, msg string, attrs ...slog.Attr) {
+			attrs = append(attrs, middleware.Annotations(r.Context())...)
+			reqLog.LogAttrs(r.Context(), level, msg, attrs...)
+		}
 		if p.Status >= http.StatusInternalServerError {
-			reqLog.ErrorContext(r.Context(), "server error",
+			logLine(slog.LevelError, "server error",
 				slog.String("detail", p.Detail),
 				slog.Any("error", p.cause),
 			)
 		}
 		switch writeErr := WriteProblem(rw, r, p); {
 		case errors.Is(writeErr, ErrResponseStarted):
-			reqLog.WarnContext(r.Context(), "problem not sent: response already started")
+			logLine(slog.LevelWarn, "problem not sent: response already started")
 		case writeErr != nil:
-			reqLog.ErrorContext(r.Context(), "failed to write problem", slog.Any("error", writeErr))
+			logLine(slog.LevelError, "failed to write problem", slog.Any("error", writeErr))
 		}
 	}
 }
@@ -89,17 +95,12 @@ func requestLogger(lg *slog.Logger, r *http.Request, p *Problem) *slog.Logger {
 	if id := middleware.GetRequestID(r.Context()); id != "" {
 		lg = lg.With(slog.String("request_id", id))
 	}
-	lg = lg.With(
+	return lg.With(
 		slog.String("method", r.Method),
 		slog.String("path", r.URL.Path),
 		slog.Int("status", p.Status),
 		slog.String("code", p.Code),
 	)
-	for _, attr := range middleware.Annotations(r.Context()) {
-		lg = lg.With(attr)
-	}
-
-	return lg
 }
 
 // WriteProblem writes p to w as an application/problem+json response. A 5xx
