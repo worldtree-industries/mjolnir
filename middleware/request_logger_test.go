@@ -2,9 +2,11 @@ package middleware_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -344,4 +346,164 @@ func BenchmarkRequestLogger(b *testing.B) {
 	for range b.N {
 		handler.ServeHTTP(rr, req)
 	}
+}
+
+// annotated serves one request through RequestLoggerWith and returns its
+// access line, as JSON.
+func annotated(t *testing.T, handle http.HandlerFunc) string {
+	t.Helper()
+	var buf bytes.Buffer
+
+	handler := middleware.RequestLoggerWith(handle, log.GetLoggerTo("http", &buf))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+
+	return buf.String()
+}
+
+// TestAnnotationsReachTheAccessLine: what a handler learns about the request
+// is on the line the logger writes after the handler returns, even though the
+// logger sits outside it.
+func TestAnnotationsReachTheAccessLine(t *testing.T) {
+	t.Parallel()
+
+	line := annotated(t, func(_ http.ResponseWriter, r *http.Request) {
+		middleware.Annotate(r.Context(), slog.String("caller", "shop/checkout"), slog.Int("tenant", 7))
+	})
+
+	for _, want := range []string{`"caller":"shop/checkout"`, `"tenant":7`, `"status":200`} {
+		if !strings.Contains(line, want) {
+			t.Errorf("access line is missing %s:\n%s", want, line)
+		}
+	}
+	// Annotations follow the line's own fields.
+	if strings.Index(line, `"caller"`) < strings.Index(line, `"remote_addr"`) {
+		t.Errorf("annotations come before the access line's own fields:\n%s", line)
+	}
+}
+
+// TestAnnotateFromMiddlewareBelowTheLogger: the usual caller is middleware
+// that derives a new request context, which the logger never sees.
+func TestAnnotateFromMiddlewareBelowTheLogger(t *testing.T) {
+	t.Parallel()
+
+	type key struct{}
+	auth := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			middleware.Annotate(r.Context(), slog.String("caller", "shop/checkout"))
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), key{}, "derived")))
+		})
+	}
+
+	var seen []slog.Attr
+	line := annotated(t, auth(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		seen = middleware.Annotations(r.Context())
+	})).ServeHTTP)
+
+	if !strings.Contains(line, `"caller":"shop/checkout"`) {
+		t.Errorf("access line is missing the middleware's annotation:\n%s", line)
+	}
+	if len(seen) != 1 || seen[0].Key != "caller" || seen[0].Value.String() != "shop/checkout" {
+		t.Errorf("the handler read the annotations %v, want the middleware's caller", seen)
+	}
+}
+
+// TestAnnotateReplacesAnEarlierValueOfTheSameKey: a key appears once on the
+// line, with its latest value, where it first appeared.
+func TestAnnotateReplacesAnEarlierValueOfTheSameKey(t *testing.T) {
+	t.Parallel()
+
+	line := annotated(t, func(_ http.ResponseWriter, r *http.Request) {
+		middleware.Annotate(r.Context(), slog.String("caller", "anonymous"), slog.String("plan", "free"))
+		middleware.Annotate(r.Context(), slog.String("caller", "shop/checkout"))
+	})
+
+	if strings.Count(line, `"caller"`) != 1 || !strings.Contains(line, `"caller":"shop/checkout"`) {
+		t.Errorf("want caller once, with its latest value:\n%s", line)
+	}
+	if strings.Index(line, `"caller"`) > strings.Index(line, `"plan"`) {
+		t.Errorf("a replaced annotation moved from where its key first appeared:\n%s", line)
+	}
+}
+
+// TestAnnotateWithoutTheLoggerDoesNothing: code that annotates can run
+// without the middleware, in a test or a job.
+func TestAnnotateWithoutTheLoggerDoesNothing(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	middleware.Annotate(ctx, slog.String("caller", "shop/checkout"))
+
+	if got := middleware.Annotations(ctx); len(got) != 0 {
+		t.Errorf("Annotations = %v, want none", got)
+	}
+}
+
+// TestAnnotationsAreOneRequestsOwn: concurrent requests through one logger
+// never see each other's annotations, and annotating from several goroutines
+// of one request is safe.
+func TestAnnotationsAreOneRequestsOwn(t *testing.T) {
+	t.Parallel()
+
+	var buf lockedBuffer
+	handler := middleware.RequestLoggerWith(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		var wg sync.WaitGroup
+		for _, key := range []string{"caller", "also"} {
+			wg.Go(func() { middleware.Annotate(r.Context(), slog.String(key, r.URL.Path)) })
+		}
+		wg.Wait()
+	}), log.GetLoggerTo("http", &buf))
+
+	const requests = 50
+	var wg sync.WaitGroup
+	for i := range requests {
+		wg.Go(func() {
+			path := fmt.Sprintf("/r%d", i)
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
+		})
+	}
+	wg.Wait()
+
+	seen := 0
+	for line := range strings.SplitSeq(buf.String(), "\n") {
+		if !strings.HasPrefix(line, "{") {
+			continue // text-stream line
+		}
+		seen++
+
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(line), &fields); err != nil {
+			t.Fatalf("access line is not JSON: %v\n%s", err, line)
+		}
+		if fields["caller"] != fields["path"] || fields["also"] != fields["path"] {
+			t.Errorf(
+				"request %v carries the annotations caller=%v also=%v",
+				fields["path"],
+				fields["caller"],
+				fields["also"],
+			)
+		}
+	}
+	if seen != requests {
+		t.Fatalf("%d access lines, want %d", seen, requests)
+	}
+}
+
+// lockedBuffer is a buffer the logger can write to from concurrent requests.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.String()
 }

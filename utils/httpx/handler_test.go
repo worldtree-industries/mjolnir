@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -157,6 +159,26 @@ func TestHandlerKeepsServerStatusAndMasksDetail(t *testing.T) {
 	} {
 		if !strings.Contains(logs, want) {
 			t.Errorf("log is missing %s:\n%s", want, logs)
+		}
+	}
+}
+
+// TestHandlerLogsTheRequestsAnnotations: a server error's line says what the
+// application learned about the request, such as its verified caller.
+func TestHandlerLogsTheRequestsAnnotations(t *testing.T) {
+	t.Parallel()
+	logs := &syncBuffer{}
+
+	h := middleware.RequestLoggerWith(httpx.HandlerWithLogger(func(_ http.ResponseWriter, r *http.Request) error {
+		middleware.Annotate(r.Context(), slog.String("caller", "shop/checkout"))
+		return httpx.Internal(errors.New("connection refused"))
+	}, log.GetLoggerTo("httpx", logs)), log.GetLoggerTo("http", io.Discard))
+
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/widgets/7", nil))
+
+	for _, want := range []string{`"msg":"server error"`, `"caller":"shop/checkout"`, `"status":500`} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("log is missing %s:\n%s", want, logs.String())
 		}
 	}
 }

@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"time"
@@ -25,11 +26,19 @@ func RequestLogger(next http.Handler) http.Handler {
 // server's writer. The line is written in a defer, so a
 // panic in next still produces it, carrying the status sent before the
 // panic (0 if nothing was sent).
+//
+// The line ends with whatever next, or anything it calls, added to the
+// request with [Annotate].
 func RequestLoggerWith(next http.Handler, lg *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		ww := AsResponseWriter(w, r)
 		returned := false
+
+		// What is learned inside next has to reach the line written out
+		// here, and a context only carries values inwards: so the request
+		// is given somewhere to put them.
+		r = r.WithContext(context.WithValue(r.Context(), annotationsKey, &annotations{}))
 
 		defer func() {
 			status := ww.Status()
@@ -57,6 +66,7 @@ func RequestLoggerWith(next http.Handler, lg *slog.Logger) http.Handler {
 			if ip := chimiddleware.GetClientIP(r.Context()); ip != "" {
 				attrs = append(attrs, slog.String("client_ip", ip))
 			}
+			attrs = append(attrs, Annotations(r.Context())...)
 			reqLog.LogAttrs(r.Context(), slog.LevelInfo, "request completed", attrs...)
 		}()
 

@@ -41,7 +41,8 @@ type problemDocument struct {
 // other error is sent as [Internal] with that error as the cause.
 //
 // A 5xx is logged at Error with the method, path, request id, status, code,
-// server-only detail, and cause; the client receives the fixed generic detail.
+// server-only detail, cause, and the request's annotations
+// ([middleware.Annotate]); the client receives the fixed generic detail.
 // A 4xx is not logged. If fn has already started the response (sent a status
 // or any body) when it returns a problem, nothing more is written: the
 // problem is logged at Warn instead of being appended to the body.
@@ -88,12 +89,17 @@ func requestLogger(lg *slog.Logger, r *http.Request, p *Problem) *slog.Logger {
 	if id := middleware.GetRequestID(r.Context()); id != "" {
 		lg = lg.With(slog.String("request_id", id))
 	}
-	return lg.With(
+	lg = lg.With(
 		slog.String("method", r.Method),
 		slog.String("path", r.URL.Path),
 		slog.Int("status", p.Status),
 		slog.String("code", p.Code),
 	)
+	for _, attr := range middleware.Annotations(r.Context()) {
+		lg = lg.With(attr)
+	}
+
+	return lg
 }
 
 // WriteProblem writes p to w as an application/problem+json response. A 5xx
