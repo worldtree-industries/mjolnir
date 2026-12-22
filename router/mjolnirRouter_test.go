@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -366,6 +367,41 @@ func TestNewRejectsAnInvalidTrustedProxy(t *testing.T) {
 	_, err := router.New(router.Config{Health: alwaysHealthy(), TrustedProxies: []netip.Prefix{{}}})
 	if err == nil {
 		t.Fatal("New accepted the zero netip.Prefix")
+	}
+}
+
+// TestAppMiddlewareAnnotatesTheAccessLineAndThePanicReport: what app
+// middleware learns about a request, such as its verified caller, is on the
+// lines the framework writes about it from outside that middleware.
+func TestAppMiddlewareAnnotatesTheAccessLineAndThePanicReport(t *testing.T) {
+	t.Parallel()
+
+	logs := newLogSink()
+	r := mustNewWith(t, router.Config{Health: alwaysHealthy(), AccessLogger: logs.logger()})
+
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			middleware.Annotate(req.Context(), slog.String("caller", "shop/checkout"))
+			next.ServeHTTP(w, req)
+		})
+	})
+	r.Get("/ok", func(http.ResponseWriter, *http.Request) {})
+	r.Get("/boom", func(http.ResponseWriter, *http.Request) { panic("boom") })
+
+	srv := httptest.NewServer(r)
+	t.Cleanup(srv.Close)
+
+	get(t, srv.URL+"/ok")
+	logs.waitFor(t, `msg="request completed"`, "path=/ok", "caller=shop/checkout")
+
+	get(t, srv.URL+"/boom")
+	logs.waitFor(t, `msg="panic recovered"`, "path=/boom", "caller=shop/checkout")
+	logs.waitFor(t, `msg="request completed"`, "path=/boom", "status=500", "caller=shop/checkout")
+
+	// A probe never reaches app middleware, so its line has no annotation.
+	get(t, srv.URL+"/livez")
+	if line := logs.waitFor(t, `msg="request completed"`, "path=/livez"); strings.Contains(line, "caller=") {
+		t.Fatalf("a probe's access line carries an annotation: %q", line)
 	}
 }
 

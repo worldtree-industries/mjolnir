@@ -41,7 +41,8 @@ type problemDocument struct {
 // other error is sent as [Internal] with that error as the cause.
 //
 // A 5xx is logged at Error with the method, path, request id, status, code,
-// server-only detail, and cause; the client receives the fixed generic detail.
+// server-only detail, cause, and the request's annotations
+// ([middleware.Annotate]); the client receives the fixed generic detail.
 // A 4xx is not logged. If fn has already started the response (sent a status
 // or any body) when it returns a problem, nothing more is written: the
 // problem is logged at Warn instead of being appended to the body.
@@ -68,17 +69,23 @@ func HandlerWithLogger(fn func(http.ResponseWriter, *http.Request) error, lg *sl
 			p = Internal(err)
 		}
 		reqLog := requestLogger(lg, r, p)
+		// Each line ends with the request's annotations, after its own
+		// fields.
+		logLine := func(level slog.Level, msg string, attrs ...slog.Attr) {
+			attrs = append(attrs, middleware.Annotations(r.Context())...)
+			reqLog.LogAttrs(r.Context(), level, msg, attrs...)
+		}
 		if p.Status >= http.StatusInternalServerError {
-			reqLog.ErrorContext(r.Context(), "server error",
+			logLine(slog.LevelError, "server error",
 				slog.String("detail", p.Detail),
 				slog.Any("error", p.cause),
 			)
 		}
 		switch writeErr := WriteProblem(rw, r, p); {
 		case errors.Is(writeErr, ErrResponseStarted):
-			reqLog.WarnContext(r.Context(), "problem not sent: response already started")
+			logLine(slog.LevelWarn, "problem not sent: response already started")
 		case writeErr != nil:
-			reqLog.ErrorContext(r.Context(), "failed to write problem", slog.Any("error", writeErr))
+			logLine(slog.LevelError, "failed to write problem", slog.Any("error", writeErr))
 		}
 	}
 }

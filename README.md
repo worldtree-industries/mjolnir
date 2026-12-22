@@ -13,6 +13,7 @@ Mjolnir is an opinionated wrapper around [go-chi/chi](https://github.com/go-chi/
   - Request latency
   - Remote address (the transport peer, never rewritten)
   - Client IP (when the router resolves one; see Router)
+  - Whatever the application adds with `middleware.Annotate`, such as the authenticated caller (see Annotations)
   - The line is written in a `defer`, so it is emitted even when the handler panics
   - Handlers keep the server writer's `http.Flusher`, `http.Hijacker`, and `io.ReaderFrom`, so streaming and `http.NewResponseController` work; `middleware.AsResponseWriter` reuses or adds the same wrapper for your own middleware, and `middleware.ResponseStarted` reports whether the status line has gone out
   - `RequestLoggerWith` takes an injected `*slog.Logger` instead of the `"http"` component logger
@@ -142,9 +143,30 @@ and `client_ip` when one resolves. Resolution fails closed: an unparsable peer,
 or a garbled `X-Forwarded-For` entry from a trusted one, resolves none. Read it in
 a handler with chi's `middleware.GetClientIP(r.Context())`.
 
+**Annotations.** The access line is written outside your middleware, so it
+cannot see what your middleware learns. `middleware.Annotate` puts it there:
+
+```go
+func auth(next http.Handler) http.Handler {
+    return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        caller, err := verify(r)
+        if err != nil { /* answer 401 */ return }
+        middleware.Annotate(r.Context(), slog.String("caller", caller))
+        next.ServeHTTP(w, r)
+    })
+}
+```
+
+The attributes are added to the access line, to a recovered panic's report,
+and to `httpx`'s lines about a problem. A later attribute replaces an earlier
+one with the same key. Annotate only with values you have verified or would
+log anyway: mjolnir never puts request input on these lines itself, and a
+value copied from a header lets a client write to your log (ADR-0009).
+`middleware.Annotations(r.Context())` reads them back.
+
 **Panics.** A panic anywhere below the framework stack, including one with
 `http.ErrAbortHandler`, is logged through the access logger with its stack,
-method, path, request ID, and `response_started`. If nothing has been written, the client gets a 500
+method, path, request ID, `response_started`, and the request's annotations. If nothing has been written, the client gets a 500
 problem. If the response had started, the connection is aborted, so a truncated
 body cannot pass for a complete 200.
 
@@ -332,8 +354,8 @@ are the exception: they answer 200/503 with an empty body):
 - **Server errors (5xx)**: the status and code stay as the handler chose them
   (a 503 is sent as 503), but the detail is replaced by the fixed
   `"The server could not complete the request."`. The handler's detail and the
-  cause are logged at Error with the method, path, request id, status, and
-  code.
+  cause are logged at Error with the method, path, request id, status, code,
+  and the request's annotations.
 - **A response that already started**: if the handler wrote a status or any
   body before returning a problem, nothing more is written, so bodies are
   never concatenated. The problem is logged at Warn instead.

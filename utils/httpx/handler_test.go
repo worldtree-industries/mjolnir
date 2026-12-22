@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -158,6 +160,92 @@ func TestHandlerKeepsServerStatusAndMasksDetail(t *testing.T) {
 		if !strings.Contains(logs, want) {
 			t.Errorf("log is missing %s:\n%s", want, logs)
 		}
+	}
+}
+
+// brokenWriter is a response writer whose body can't be written, as when the
+// client has gone.
+type brokenWriter struct {
+	header http.Header
+}
+
+func (w *brokenWriter) Header() http.Header { return w.header }
+
+func (*brokenWriter) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+
+func (*brokenWriter) WriteHeader(int) {}
+
+// TestHandlerLogsTheRequestsAnnotations: every line the handler writes about
+// a problem says what the application learned about the request, such as its
+// verified caller, after the line's own fields.
+func TestHandlerLogsTheRequestsAnnotations(t *testing.T) {
+	t.Parallel()
+
+	annotate := func(r *http.Request) {
+		middleware.Annotate(r.Context(), slog.String("caller", "shop/checkout"))
+	}
+
+	tests := map[string]struct {
+		writer http.ResponseWriter
+		fn     func(http.ResponseWriter, *http.Request) error
+		// own is the line's last field of its own.
+		msg, own string
+	}{
+		"server error": {
+			writer: httptest.NewRecorder(),
+			fn: func(_ http.ResponseWriter, r *http.Request) error {
+				annotate(r)
+				return httpx.Internal(errors.New("connection refused"))
+			},
+			msg: "server error", own: "error",
+		},
+		"response already started": {
+			writer: httptest.NewRecorder(),
+			fn: func(w http.ResponseWriter, r *http.Request) error {
+				annotate(r)
+				w.WriteHeader(http.StatusAccepted)
+				return httpx.BadRequest("late", "too late")
+			},
+			msg: "problem not sent: response already started", own: "code",
+		},
+		"problem that can't be written": {
+			writer: &brokenWriter{header: http.Header{}},
+			fn: func(_ http.ResponseWriter, r *http.Request) error {
+				annotate(r)
+				return httpx.BadRequest("bad", "bad request")
+			},
+			msg: "failed to write problem", own: "error",
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			logs := &syncBuffer{}
+
+			h := middleware.RequestLoggerWith(
+				httpx.HandlerWithLogger(tc.fn, log.GetLoggerTo("httpx", logs)),
+				log.GetLoggerTo("http", io.Discard))
+			h.ServeHTTP(tc.writer, httptest.NewRequest(http.MethodGet, "/widgets/7", nil))
+
+			var line string
+			for candidate := range strings.SplitSeq(logs.String(), "\n") {
+				if strings.HasPrefix(candidate, "{") && strings.Contains(candidate, `"msg":"`+tc.msg+`"`) {
+					line = candidate
+				}
+			}
+			if line == "" {
+				t.Fatalf("no %q line was logged:\n%s", tc.msg, logs.String())
+			}
+
+			caller := strings.Index(line, `"caller":"shop/checkout"`)
+			if caller < 0 {
+				t.Fatalf("the line is missing the annotation:\n%s", line)
+			}
+			if own := strings.LastIndex(line, `"`+tc.own+`":`); own < 0 || caller < own {
+				t.Errorf("the annotation comes before the line's own %s:\n%s", tc.own, line)
+			}
+		})
 	}
 }
 

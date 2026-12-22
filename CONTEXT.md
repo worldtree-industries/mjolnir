@@ -34,6 +34,7 @@ A component that formats and delivers log events to a destination. The framework
 | **Source** | The line of code (file and line) that emitted a log event |
 | **Context** | The Go `context.Context`: a carrier for request-scoped metadata such as the request id |
 | **Request ID** | An identifier for one HTTP request: always a canonical UUID, either an inbound `X-Request-ID` that parses as one or a generated v4. Set by the RequestID middleware on the context and echoed in the `X-Request-ID` header; the HTTP layer attaches it to request log lines (ADR-0007) |
+| **Annotation** | An attribute that code handling a request adds, with `middleware.Annotate`, to the lines the framework writes about that request: the access line, a recovered panic's report, and `httpx`'s lines about a problem. The usual one is the verified caller (ADR-0009) |
 | **Problem** | An HTTP error a handler returns instead of writing the response: an RFC 9457 `application/problem+json` document with a `code` extension. Its detail is public for 4xx and server-only for 5xx; its status and code are never rewritten (ADR-0008) |
 | **Problem Code** | The stable, machine-readable `code` member of a problem, the thing clients switch on; required on every problem |
 | **Codec** | The `httpx` JSON codec: decodes a bounded request body (1 MiB by default) and writes JSON responses, reporting failures as problems |
@@ -64,6 +65,7 @@ A component that formats and delivers log events to a destination. The framework
 - **Output**: text → stdout, JSON → file (default `logs/mjolnir.jsonl`, append-only); attribution on by default via `AddSource`
 - **No automatic redaction**: the package does not inspect or mask fields; callers decide what is safe to log
 - **Correlation is the caller's job**: the logging package is correlation-agnostic; the HTTP layer (`middleware`) owns the request id (context key + `GetRequestID`) and attaches it to request log lines via `*slog.Logger.With`
+- **Request annotations**: `middleware.Annotate` lets code handling a request add attributes, such as its verified caller, to the lines the framework writes about it; the framework itself never annotates from request input — ADR-0009
 - **No package-level Fatal**: callers that must terminate log at Error and exit themselves
 - **Test seam**: `UseOutputForTests` redirects both sinks; documented as for tests only
 - **ADR-0002**: Option[T] redesigned around explicit presence (comma-ok `Get()`), module floor go1.27

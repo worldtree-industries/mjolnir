@@ -11,7 +11,8 @@ import (
 )
 
 // recoverer recovers a panic in next and logs it to lg with the stack,
-// method, path, request id, and whether the response had started.
+// method, path, request id, whether the response had started, and the
+// request's annotations ([middleware.Annotate]).
 //
 // Before anything is sent it answers with a 500 problem. Once the response
 // has started a second body would corrupt it, so it panics with
@@ -40,6 +41,7 @@ func recoverer(lg *slog.Logger) func(http.Handler) http.Handler {
 				if id := middleware.GetRequestID(r.Context()); id != "" {
 					attrs = append(attrs, slog.String("request_id", id))
 				}
+				attrs = append(attrs, middleware.Annotations(r.Context())...)
 				lg.LogAttrs(r.Context(), slog.LevelError, "panic recovered", attrs...)
 
 				if started {
